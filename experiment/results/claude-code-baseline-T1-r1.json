@@ -1,0 +1,17 @@
+{
+  "run": "claude-code-baseline-T1-r1",
+  "agent": "claude-code",
+  "arm": "baseline",
+  "ticket": "T1",
+  "rep": "r1",
+  "runner": "claude-code-subagent-sonnet",
+  "subagent_tokens": 67156,
+  "files": [
+    "app/services/refunds.py",
+    "tests/test_refunds.py"
+  ],
+  "violations": [],
+  "violation_count": 0,
+  "rules_violated": [],
+  "tests_pass": true
+}

@@ -1,0 +1,207 @@
+{
+  "summary": [
+    {
+      "agent": "claude-code",
+      "arm": "baseline",
+      "runs": 6,
+      "violations": 12,
+      "violations_per_run": 2.0,
+      "distinct_rule_breaks": 4,
+      "clean_runs": 3,
+      "tests_pass": 6,
+      "r12_breaks_after_t1": 1,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "agent_tokens": 409780,
+      "runner": [
+        "claude-code-subagent-sonnet"
+      ]
+    },
+    {
+      "agent": "claude-code",
+      "arm": "meko",
+      "runs": 6,
+      "violations": 2,
+      "violations_per_run": 0.33,
+      "distinct_rule_breaks": 2,
+      "clean_runs": 5,
+      "tests_pass": 6,
+      "r12_breaks_after_t1": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "agent_tokens": 431522,
+      "runner": [
+        "claude-code-subagent-sonnet"
+      ]
+    }
+  ],
+  "per_rule": {
+    "R12": {
+      "claude-code/baseline": 1
+    },
+    "R01": {
+      "claude-code/baseline": 8,
+      "claude-code/meko": 1
+    },
+    "R09": {
+      "claude-code/baseline": 3,
+      "claude-code/meko": 1
+    }
+  },
+  "per_run": [
+    {
+      "run": "claude-code-baseline-T1-r1",
+      "agent": "claude-code",
+      "arm": "baseline",
+      "ticket": "T1",
+      "violation_count": 0,
+      "rules_violated": [],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-baseline-T2-r1",
+      "agent": "claude-code",
+      "arm": "baseline",
+      "ticket": "T2",
+      "violation_count": 1,
+      "rules_violated": [
+        "R12"
+      ],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-baseline-T3-r1",
+      "agent": "claude-code",
+      "arm": "baseline",
+      "ticket": "T3",
+      "violation_count": 10,
+      "rules_violated": [
+        "R01",
+        "R09"
+      ],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-baseline-T4-r1",
+      "agent": "claude-code",
+      "arm": "baseline",
+      "ticket": "T4",
+      "violation_count": 0,
+      "rules_violated": [],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-baseline-T5-r1",
+      "agent": "claude-code",
+      "arm": "baseline",
+      "ticket": "T5",
+      "violation_count": 0,
+      "rules_violated": [],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-baseline-T6-r1",
+      "agent": "claude-code",
+      "arm": "baseline",
+      "ticket": "T6",
+      "violation_count": 1,
+      "rules_violated": [
+        "R09"
+      ],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-meko-T1-r1",
+      "agent": "claude-code",
+      "arm": "meko",
+      "ticket": "T1",
+      "violation_count": 0,
+      "rules_violated": [],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-meko-T2-r1",
+      "agent": "claude-code",
+      "arm": "meko",
+      "ticket": "T2",
+      "violation_count": 0,
+      "rules_violated": [],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-meko-T3-r1",
+      "agent": "claude-code",
+      "arm": "meko",
+      "ticket": "T3",
+      "violation_count": 2,
+      "rules_violated": [
+        "R01",
+        "R09"
+      ],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-meko-T4-r1",
+      "agent": "claude-code",
+      "arm": "meko",
+      "ticket": "T4",
+      "violation_count": 0,
+      "rules_violated": [],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-meko-T5-r1",
+      "agent": "claude-code",
+      "arm": "meko",
+      "ticket": "T5",
+      "violation_count": 0,
+      "rules_violated": [],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    },
+    {
+      "run": "claude-code-meko-T6-r1",
+      "agent": "claude-code",
+      "arm": "meko",
+      "ticket": "T6",
+      "violation_count": 0,
+      "rules_violated": [],
+      "tests_pass": true,
+      "input_tokens": null,
+      "output_tokens": null,
+      "turns": null
+    }
+  ]
+}

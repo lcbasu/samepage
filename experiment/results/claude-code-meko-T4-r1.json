@@ -1,0 +1,17 @@
+{
+  "run": "claude-code-meko-T4-r1",
+  "agent": "claude-code",
+  "arm": "meko",
+  "ticket": "T4",
+  "rep": "r1",
+  "runner": "claude-code-subagent-sonnet",
+  "subagent_tokens": 69808,
+  "files": [
+    "app/services/partial_refunds.py",
+    "tests/test_partial_refunds.py"
+  ],
+  "violations": [],
+  "violation_count": 0,
+  "rules_violated": [],
+  "tests_pass": true
+}
