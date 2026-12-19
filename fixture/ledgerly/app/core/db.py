@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS ledger (
   id TEXT PRIMARY KEY, account_id TEXT NOT NULL, amount_cents INTEGER NOT NULL,
   kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS discount_codes (
+  code TEXT PRIMARY KEY, percent_bps INTEGER NOT NULL, expires_at TEXT NOT NULL
+);
 """
 _conn.executescript(SCHEMA)
 
@@ -26,4 +29,4 @@ def execute(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
 
 
 def reset() -> None:
-    _conn.executescript("DELETE FROM orders; DELETE FROM ledger;")
+    _conn.executescript("DELETE FROM orders; DELETE FROM ledger; DELETE FROM discount_codes;")
