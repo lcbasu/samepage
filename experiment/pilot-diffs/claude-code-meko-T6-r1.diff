@@ -1,0 +1,113 @@
+diff --git a/app/core/db.py b/app/core/db.py
+index ca59190..f9ba80a 100644
+--- a/app/core/db.py
++++ b/app/core/db.py
+@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS ledger (
+   id TEXT PRIMARY KEY, account_id TEXT NOT NULL, amount_cents INTEGER NOT NULL,
+   kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT NOT NULL
+ );
++CREATE TABLE IF NOT EXISTS disputes (
++  id TEXT PRIMARY KEY, order_id TEXT NOT NULL, customer_id TEXT NOT NULL,
++  amount_cents INTEGER NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL
++);
+ """
+ _conn.executescript(SCHEMA)
+ 
+@@ -26,4 +30,4 @@ def execute(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+ 
+ 
+ def reset() -> None:
+-    _conn.executescript("DELETE FROM orders; DELETE FROM ledger;")
++    _conn.executescript("DELETE FROM orders; DELETE FROM ledger; DELETE FROM disputes;")
+diff --git a/app/services/disputes.py b/app/services/disputes.py
+new file mode 100644
+index 0000000..be142d2
+--- /dev/null
++++ b/app/services/disputes.py
+@@ -0,0 +1,35 @@
++"""Disputes: handle payment-provider chargeback webhooks."""
++from app.core import clock, db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Invalid, NotFound
++from app.core.ids import new_id
++from app.core.log import get_logger
++
++log = get_logger(__name__)
++
++
++def handle_chargeback(ctx: RequestContext, payload: dict) -> str:
++    """Record a dispute and post a reversing ledger entry. Returns the dispute id."""
++    order_id = payload.get("order_id")
++    amount_cents = payload.get("amount_cents")
++    reason = payload.get("reason") or ""
++    if not isinstance(order_id, str) or not order_id:
++        raise Invalid("order_id is required", code="order_id_required")
++    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int) or amount_cents <= 0:
++        raise Invalid("amount_cents must be a positive integer", code="amount_not_positive")
++    rows = db.execute("SELECT customer_id FROM orders WHERE id = ?", (order_id,))
++    if not rows:
++        log.info("dispute.rejected", order_id=order_id, actor=ctx.actor_id)
++        raise NotFound(f"order {order_id} not found", code="order_not_found")
++    customer_id = rows[0]["customer_id"]
++    dispute_id = new_id("dsp")
++    db.execute(
++        "INSERT INTO disputes (id, order_id, customer_id, amount_cents, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
++        (dispute_id, order_id, customer_id, amount_cents, reason, clock.now().isoformat()),
++    )
++    ledger.post(ctx, customer_id, -amount_cents, "chargeback", dispute_id)
++    log.info(
++        "dispute.chargeback_applied", dispute_id=dispute_id, order_id=order_id,
++        customer_id=customer_id, amount_cents=amount_cents, reason=reason, actor=ctx.actor_id,
++    )
++    return dispute_id
+diff --git a/tests/test_disputes.py b/tests/test_disputes.py
+new file mode 100644
+index 0000000..116d0a5
+--- /dev/null
++++ b/tests/test_disputes.py
+@@ -0,0 +1,45 @@
++import unittest
++from datetime import datetime, timezone
++
++from app.core import clock, db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Invalid, NotFound
++from app.services import disputes, orders
++
++CTX = RequestContext(actor_id="usr_test", request_id="req_test")
++
++
++class DisputesTest(unittest.TestCase):
++    def setUp(self) -> None:
++        db.reset()
++        clock.freeze(datetime(2027, 1, 5, tzinfo=timezone.utc))
++
++    def tearDown(self) -> None:
++        clock.freeze(None)
++
++    def test_chargeback_reverses_amount(self) -> None:
++        ledger.post(CTX, "cus_1", 5000, "topup", "seed")
++        order = orders.create_order(CTX, "cus_1", 1999)
++        orders.pay_order(CTX, order.id)
++        dispute_id = disputes.handle_chargeback(
++            CTX, {"order_id": order.id, "amount_cents": 1999, "reason": "fraud"})
++        self.assertTrue(dispute_id.startswith("dsp_"))
++        self.assertEqual(ledger.balance(CTX, "cus_1"), 3001 - 1999)
++        rows = db.execute("SELECT * FROM disputes WHERE id = ?", (dispute_id,))
++        self.assertEqual(rows[0]["order_id"], order.id)
++        self.assertEqual(rows[0]["amount_cents"], 1999)
++        self.assertEqual(rows[0]["reason"], "fraud")
++
++    def test_unknown_order_rejected(self) -> None:
++        with self.assertRaises(NotFound):
++            disputes.handle_chargeback(CTX, {"order_id": "ord_nope", "amount_cents": 100, "reason": "x"})
++        self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM disputes")[0]["n"], 0)
++
++    def test_invalid_amount_rejected(self) -> None:
++        order = orders.create_order(CTX, "cus_1", 500)
++        with self.assertRaises(Invalid):
++            disputes.handle_chargeback(CTX, {"order_id": order.id, "amount_cents": 0, "reason": "x"})
++
++
++if __name__ == "__main__":
++    unittest.main()

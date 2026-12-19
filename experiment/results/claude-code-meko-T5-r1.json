@@ -1,0 +1,17 @@
+{
+  "run": "claude-code-meko-T5-r1",
+  "agent": "claude-code",
+  "arm": "meko",
+  "ticket": "T5",
+  "rep": "r1",
+  "runner": "claude-code-subagent-sonnet",
+  "subagent_tokens": 75158,
+  "files": [
+    "app/services/search.py",
+    "tests/test_search.py"
+  ],
+  "violations": [],
+  "violation_count": 0,
+  "rules_violated": [],
+  "tests_pass": true
+}

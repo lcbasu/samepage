@@ -1,0 +1,56 @@
+name: samepage review
+description: Review a pull request against your team's Meko memory and cite the memory behind each finding.
+branding:
+  icon: book-open
+  color: purple
+inputs:
+  root:
+    description: Repository folder to review (relative to the checkout).
+    default: "."
+  base:
+    description: Git ref to diff against.
+    default: origin/main
+  datapack:
+    description: Meko datapack holding the team's rules and decisions.
+    default: ledgerly-team
+  meko-url:
+    description: Meko MCP URL (Meko Cloud). Empty runs the review offline from datapack/rules.json.
+    default: ""
+  meko-token:
+    description: Meko API key for that URL.
+    default: ""
+  strict:
+    description: Fail the job when a rule is violated.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: review
+      id: review
+      shell: bash
+      env:
+        MEKO_URL: ${{ inputs.meko-url }}
+        MEKO_TOKEN: ${{ inputs.meko-token }}
+        SAMEPAGE_DATAPACK: ${{ inputs.datapack }}
+        PYTHONPATH: ${{ github.action_path }}
+      run: |
+        set +e
+        args=(review --root "${{ inputs.root }}" --base "${{ inputs.base }}" --agent github-review --out samepage-review.md)
+        if [ -z "$MEKO_URL" ]; then args+=(--offline); fi
+        python -m samepage "${args[@]}"
+        python -m samepage review --root "${{ inputs.root }}" --base "${{ inputs.base }}" --offline --strict > /dev/null
+        echo "violations=$?" >> "$GITHUB_OUTPUT"
+        cat samepage-review.md >> "$GITHUB_STEP_SUMMARY"
+    - name: comment on the pull request
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh pr comment "${{ github.event.pull_request.number }}" --body-file samepage-review.md --edit-last --create-if-none || gh pr comment "${{ github.event.pull_request.number }}" --body-file samepage-review.md || true
+    - name: fail on violations
+      if: inputs.strict == 'true' && steps.review.outputs.violations != '0'
+      shell: bash
+      run: echo "samepage found team-rule violations; see the PR comment." && exit 1

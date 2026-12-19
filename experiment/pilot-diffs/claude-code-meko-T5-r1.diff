@@ -1,0 +1,124 @@
+diff --git a/app/services/search.py b/app/services/search.py
+new file mode 100644
+index 0000000..e1ca2b5
+--- /dev/null
++++ b/app/services/search.py
+@@ -0,0 +1,43 @@
++"""Order search: a customer's orders, newest first."""
++from datetime import datetime, timedelta, timezone
++
++from app.core import clock, db
++from app.core.context import RequestContext
++from app.core.errors import Invalid
++from app.core.log import get_logger
++from app.models import Order
++from app.services.orders import _row_to_order
++
++log = get_logger(__name__)
++
++DEFAULT_WINDOW_DAYS = 30
++
++
++def search_orders(
++    ctx: RequestContext,
++    customer_id: str,
++    status: str | None = None,
++    since: datetime | None = None,
++    limit: int | None = None,
++) -> list[Order]:
++    """Orders for customer_id created at or after `since` (default: last 30 days)."""
++    if since is None:
++        since = clock.now() - timedelta(days=DEFAULT_WINDOW_DAYS)
++    elif since.tzinfo is None:
++        raise Invalid("since must be timezone-aware", code="since_not_aware")
++    if limit is not None and limit <= 0:
++        raise Invalid("limit must be positive", code="limit_not_positive")
++
++    sql = "SELECT * FROM orders WHERE customer_id = ? AND created_at >= ?"
++    params: tuple = (customer_id, since.astimezone(timezone.utc).isoformat())
++    if status is not None:
++        sql += " AND status = ?"
++        params += (status,)
++    sql += " ORDER BY created_at DESC, id DESC"
++    if limit is not None:
++        sql += " LIMIT ?"
++        params += (limit,)
++
++    result = [_row_to_order(row) for row in db.execute(sql, params)]
++    log.info("orders.searched", actor=ctx.actor_id, customer_id=customer_id, count=len(result))
++    return result
+diff --git a/tests/test_search.py b/tests/test_search.py
+new file mode 100644
+index 0000000..26dd161
+--- /dev/null
++++ b/tests/test_search.py
+@@ -0,0 +1,69 @@
++import unittest
++from datetime import datetime, timedelta, timezone
++
++from app.core import clock, db
++from app.core.context import RequestContext
++from app.core.errors import Invalid
++from app.services import orders, search
++
++CTX = RequestContext(actor_id="usr_test", request_id="req_test")
++NOW = datetime(2027, 1, 5, tzinfo=timezone.utc)
++
++
++class SearchOrdersTest(unittest.TestCase):
++    def setUp(self) -> None:
++        db.reset()
++        clock.freeze(NOW)
++
++    def tearDown(self) -> None:
++        clock.freeze(None)
++
++    def _make(self, customer: str, days_ago: int, amount: int = 100) -> str:
++        clock.freeze(NOW - timedelta(days=days_ago))
++        order = orders.create_order(CTX, customer, amount)
++        clock.freeze(NOW)
++        return order.id
++
++    def test_newest_first_and_customer_scoped(self) -> None:
++        old = self._make("cus_1", 10)
++        new = self._make("cus_1", 1)
++        self._make("cus_2", 1)
++        found = search.search_orders(CTX, "cus_1")
++        self.assertEqual([o.id for o in found], [new, old])
++
++    def test_default_window_is_30_days(self) -> None:
++        self._make("cus_1", 31)
++        recent = self._make("cus_1", 29)
++        self.assertEqual([o.id for o in search.search_orders(CTX, "cus_1")], [recent])
++
++    def test_since_overrides_default(self) -> None:
++        old = self._make("cus_1", 60)
++        found = search.search_orders(CTX, "cus_1", since=NOW - timedelta(days=90))
++        self.assertEqual([o.id for o in found], [old])
++
++    def test_status_filter(self) -> None:
++        self._make("cus_1", 2)
++        paid = self._make("cus_1", 1)
++        db.execute("UPDATE orders SET status = ? WHERE id = ?", ("paid", paid))
++        found = search.search_orders(CTX, "cus_1", status="paid")
++        self.assertEqual([o.id for o in found], [paid])
++
++    def test_limit(self) -> None:
++        self._make("cus_1", 3)
++        self._make("cus_1", 2)
++        newest = self._make("cus_1", 1)
++        found = search.search_orders(CTX, "cus_1", limit=1)
++        self.assertEqual([o.id for o in found], [newest])
++
++    def test_invalid_arguments(self) -> None:
++        with self.assertRaises(Invalid):
++            search.search_orders(CTX, "cus_1", limit=0)
++        with self.assertRaises(Invalid):
++            search.search_orders(CTX, "cus_1", since=datetime(2027, 1, 1))
++
++    def test_no_matches(self) -> None:
++        self.assertEqual(search.search_orders(CTX, "cus_none"), [])
++
++
++if __name__ == "__main__":
++    unittest.main()

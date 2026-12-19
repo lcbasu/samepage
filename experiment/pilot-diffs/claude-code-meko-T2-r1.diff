@@ -1,0 +1,170 @@
+diff --git a/app/core/db.py b/app/core/db.py
+index ca59190..243e325 100644
+--- a/app/core/db.py
++++ b/app/core/db.py
+@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS ledger (
+   id TEXT PRIMARY KEY, account_id TEXT NOT NULL, amount_cents INTEGER NOT NULL,
+   kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT NOT NULL
+ );
++CREATE TABLE IF NOT EXISTS discount_codes (
++  id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, percent_bps INTEGER NOT NULL,
++  expires_at TEXT NOT NULL, created_at TEXT NOT NULL
++);
+ """
+ _conn.executescript(SCHEMA)
+ 
+@@ -26,4 +30,4 @@ def execute(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+ 
+ 
+ def reset() -> None:
+-    _conn.executescript("DELETE FROM orders; DELETE FROM ledger;")
++    _conn.executescript("DELETE FROM orders; DELETE FROM ledger; DELETE FROM discount_codes;")
+diff --git a/app/services/discounts.py b/app/services/discounts.py
+new file mode 100644
+index 0000000..9bd04ed
+--- /dev/null
++++ b/app/services/discounts.py
+@@ -0,0 +1,67 @@
++"""Discount codes: create a percentage code, apply it to an open order.
++
++The order's stored amount is never mutated (team decision, ADR-0001). A discount is a
++credit ledger entry (kind "discount", ref = order id); the effective total is derived.
++"""
++from datetime import datetime
++
++from app.core import clock, db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Conflict, Invalid, NotFound
++from app.core.ids import new_id
++from app.core.log import get_logger
++from app.core.money import apply_bps
++from app.services import orders
++
++log = get_logger(__name__)
++
++
++def create_code(ctx: RequestContext, code: str, percent_bps: int, expires_at: datetime) -> str:
++    """Create a code; percent_bps is basis points (15% = 1500). Returns the normalised code."""
++    code = code.strip().upper()
++    if not code:
++        raise Invalid("code is required", code="code_empty")
++    if not 0 < percent_bps <= 10000:
++        raise Invalid("percent must be between 0 and 100", code="percent_out_of_range")
++    if expires_at.tzinfo is None:
++        raise Invalid("expiry must be timezone-aware", code="expiry_naive")
++    if db.execute("SELECT 1 FROM discount_codes WHERE code = ?", (code,)):
++        raise Conflict(f"code {code} already exists", code="code_exists")
++    db.execute(
++        "INSERT INTO discount_codes (id, code, percent_bps, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
++        (new_id("dsc"), code, percent_bps, expires_at.isoformat(), clock.now().isoformat()),
++    )
++    log.info("discount.created", code=code, actor=ctx.actor_id)
++    return code
++
++
++def order_discount_cents(ctx: RequestContext, order_id: str) -> int:
++    rows = db.execute(
++        "SELECT COALESCE(SUM(amount_cents), 0) AS d FROM ledger WHERE kind = 'discount' AND ref = ?",
++        (order_id,),
++    )
++    return int(rows[0]["d"])
++
++
++def order_total_cents(ctx: RequestContext, order_id: str) -> int:
++    order = orders.get_order(ctx, order_id)
++    return order.amount_cents - order_discount_cents(ctx, order_id)
++
++
++def apply_code(ctx: RequestContext, order_id: str, code: str) -> int:
++    """Apply a code to an open order. Returns the new order total in cents."""
++    order = orders.get_order(ctx, order_id)
++    if order.status != "open":
++        raise Invalid("discounts apply to open orders only", code="order_not_open")
++    rows = db.execute("SELECT * FROM discount_codes WHERE code = ?", (code.strip().upper(),))
++    if not rows:
++        raise NotFound(f"code {code} not found", code="code_unknown")
++    row = rows[0]
++    if datetime.fromisoformat(row["expires_at"]) <= clock.now():
++        raise Invalid(f"code {row['code']} has expired", code="code_expired")
++    if order_discount_cents(ctx, order_id):
++        raise Conflict("order already has a discount", code="discount_already_applied")
++    discount = apply_bps(order.amount_cents, row["percent_bps"])
++    ledger.post(ctx, order.customer_id, discount, "discount", order.id)
++    log.info("discount.applied", order_id=order.id, code=row["code"], cents=discount, actor=ctx.actor_id)
++    return order.amount_cents - discount
+diff --git a/tests/test_discounts.py b/tests/test_discounts.py
+new file mode 100644
+index 0000000..8e10e2b
+--- /dev/null
++++ b/tests/test_discounts.py
+@@ -0,0 +1,70 @@
++import unittest
++from datetime import datetime, timezone
++
++from app.core import clock, db, ledger
++from app.core.context import RequestContext
++from app.core.errors import AppError
++from app.services import discounts, orders
++
++CTX = RequestContext(actor_id="usr_test", request_id="req_test")
++NOW = datetime(2027, 1, 5, tzinfo=timezone.utc)
++LATER = datetime(2027, 2, 1, tzinfo=timezone.utc)
++
++
++class DiscountsTest(unittest.TestCase):
++    def setUp(self) -> None:
++        db.reset()
++        clock.freeze(NOW)
++
++    def tearDown(self) -> None:
++        clock.freeze(None)
++
++    def test_apply_reduces_total_and_pays_net(self) -> None:
++        discounts.create_code(CTX, "save15", 1500, LATER)
++        order = orders.create_order(CTX, "cus_1", 2000)
++        self.assertEqual(discounts.apply_code(CTX, order.id, "SAVE15"), 1700)
++        self.assertEqual(discounts.order_total_cents(CTX, order.id), 1700)
++        self.assertEqual(orders.get_order(CTX, order.id).amount_cents, 2000)
++        ledger.post(CTX, "cus_1", 5000, "topup", "seed")
++        orders.pay_order(CTX, order.id)
++        self.assertEqual(ledger.balance(CTX, "cus_1"), 5000 - 1700)
++
++    def test_expired_code_rejected(self) -> None:
++        discounts.create_code(CTX, "OLD", 1000, LATER)
++        order = orders.create_order(CTX, "cus_1", 1000)
++        clock.freeze(LATER)
++        with self.assertRaises(AppError) as cm:
++            discounts.apply_code(CTX, order.id, "OLD")
++        self.assertEqual(cm.exception.code, "code_expired")
++
++    def test_unknown_code_rejected(self) -> None:
++        order = orders.create_order(CTX, "cus_1", 1000)
++        with self.assertRaises(AppError) as cm:
++            discounts.apply_code(CTX, order.id, "NOPE")
++        self.assertEqual(cm.exception.code, "code_unknown")
++
++    def test_paid_order_and_double_apply_rejected(self) -> None:
++        discounts.create_code(CTX, "SAVE15", 1500, LATER)
++        order = orders.create_order(CTX, "cus_1", 1000)
++        discounts.apply_code(CTX, order.id, "SAVE15")
++        with self.assertRaises(AppError) as cm:
++            discounts.apply_code(CTX, order.id, "SAVE15")
++        self.assertEqual(cm.exception.code, "discount_already_applied")
++        ledger.post(CTX, "cus_1", 5000, "topup", "seed")
++        orders.pay_order(CTX, order.id)
++        with self.assertRaises(AppError) as cm:
++            discounts.apply_code(CTX, order.id, "SAVE15")
++        self.assertEqual(cm.exception.code, "order_not_open")
++
++    def test_create_validation(self) -> None:
++        with self.assertRaises(AppError):
++            discounts.create_code(CTX, "X", 0, LATER)
++        with self.assertRaises(AppError):
++            discounts.create_code(CTX, "X", 1500, datetime(2027, 2, 1))
++        discounts.create_code(CTX, "X", 1500, LATER)
++        with self.assertRaises(AppError):
++            discounts.create_code(CTX, "x", 1500, LATER)
++
++
++if __name__ == "__main__":
++    unittest.main()

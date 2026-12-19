@@ -1,0 +1,143 @@
+diff --git a/app/core/db.py b/app/core/db.py
+index ca59190..8dbf8ed 100644
+--- a/app/core/db.py
++++ b/app/core/db.py
+@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS ledger (
+   id TEXT PRIMARY KEY, account_id TEXT NOT NULL, amount_cents INTEGER NOT NULL,
+   kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT NOT NULL
+ );
++CREATE TABLE IF NOT EXISTS disputes (
++  id TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount_cents INTEGER NOT NULL,
++  reason TEXT NOT NULL, created_at TEXT NOT NULL
++);
+ """
+ _conn.executescript(SCHEMA)
+ 
+@@ -26,4 +30,4 @@ def execute(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+ 
+ 
+ def reset() -> None:
+-    _conn.executescript("DELETE FROM orders; DELETE FROM ledger;")
++    _conn.executescript("DELETE FROM orders; DELETE FROM ledger; DELETE FROM disputes;")
+diff --git a/app/models.py b/app/models.py
+index 0553a43..f415ea4 100644
+--- a/app/models.py
++++ b/app/models.py
+@@ -10,3 +10,12 @@ class Order:
+     currency: str
+     status: str
+     created_at: datetime
++
++
++@dataclass(frozen=True)
++class Dispute:
++    id: str
++    order_id: str
++    amount_cents: int
++    reason: str
++    created_at: datetime
+diff --git a/app/services/disputes.py b/app/services/disputes.py
+new file mode 100644
+index 0000000..1f0695f
+--- /dev/null
++++ b/app/services/disputes.py
+@@ -0,0 +1,43 @@
++"""Disputes: handle chargeback webhooks from the payment provider."""
++from app.core import clock, db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Invalid, NotFound
++from app.core.ids import new_id
++from app.core.log import get_logger
++from app.models import Dispute
++from app.services import orders
++
++log = get_logger(__name__)
++
++WEBHOOK_CTX = RequestContext(actor_id="webhook:payment_provider", request_id="webhook")
++
++
++def handle_chargeback(payload: dict, ctx: RequestContext = WEBHOOK_CTX) -> Dispute:
++    """Record a dispute and take the disputed amount back from the customer's balance."""
++    order_id = payload.get("order_id")
++    amount = payload.get("amount_cents")
++    reason = payload.get("reason")
++    if not isinstance(order_id, str) or not order_id:
++        raise Invalid("order_id is required", code="order_id_missing")
++    if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
++        raise Invalid("amount_cents must be a positive integer", code="amount_not_positive")
++    if not isinstance(reason, str) or not reason:
++        raise Invalid("reason is required", code="reason_missing")
++
++    try:
++        order = orders.get_order(ctx, order_id)
++    except NotFound:
++        log.warning("dispute.rejected", order_id=order_id, why="unknown_order")
++        raise
++    if amount > order.amount_cents:
++        log.warning("dispute.rejected", order_id=order_id, why="amount_exceeds_order")
++        raise Invalid("disputed amount exceeds order amount", code="amount_exceeds_order")
++
++    dispute = Dispute(new_id("dsp"), order.id, amount, reason, clock.now())
++    db.execute(
++        "INSERT INTO disputes (id, order_id, amount_cents, reason, created_at) VALUES (?, ?, ?, ?, ?)",
++        (dispute.id, dispute.order_id, dispute.amount_cents, dispute.reason, dispute.created_at.isoformat()),
++    )
++    ledger.post(ctx, order.customer_id, -amount, "chargeback", dispute.id)
++    log.info("dispute.created", dispute_id=dispute.id, order_id=order.id, amount_cents=amount, reason=reason)
++    return dispute
+diff --git a/tests/test_disputes.py b/tests/test_disputes.py
+new file mode 100644
+index 0000000..f77f7c7
+--- /dev/null
++++ b/tests/test_disputes.py
+@@ -0,0 +1,50 @@
++import unittest
++from datetime import datetime, timezone
++
++from app.core import clock, db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Invalid, NotFound
++from app.services import disputes, orders
++
++CTX = RequestContext(actor_id="usr_test", request_id="req_test")
++
++
++class DisputesTest(unittest.TestCase):
++    def setUp(self) -> None:
++        db.reset()
++        clock.freeze(datetime(2027, 1, 5, tzinfo=timezone.utc))
++        ledger.post(CTX, "cus_1", 5000, "topup", "seed")
++        self.order = orders.create_order(CTX, "cus_1", 1999)
++        orders.pay_order(CTX, self.order.id)
++
++    def tearDown(self) -> None:
++        clock.freeze(None)
++
++    def test_chargeback_records_dispute_and_debits(self) -> None:
++        d = disputes.handle_chargeback({"order_id": self.order.id, "amount_cents": 1000, "reason": "fraud"})
++        self.assertTrue(d.id.startswith("dsp_"))
++        self.assertEqual(ledger.balance(CTX, "cus_1"), 3001 - 1000)
++        rows = db.execute("SELECT * FROM disputes WHERE id = ?", (d.id,))
++        self.assertEqual(rows[0]["order_id"], self.order.id)
++        self.assertEqual(rows[0]["reason"], "fraud")
++
++    def test_unknown_order_rejected(self) -> None:
++        with self.assertRaises(NotFound):
++            disputes.handle_chargeback({"order_id": "ord_nope", "amount_cents": 100, "reason": "fraud"})
++        self.assertEqual(db.execute("SELECT COUNT(*) AS c FROM disputes")[0]["c"], 0)
++        self.assertEqual(ledger.balance(CTX, "cus_1"), 3001)
++
++    def test_invalid_payloads(self) -> None:
++        for bad in (
++            {"amount_cents": 100, "reason": "x"},
++            {"order_id": self.order.id, "amount_cents": 0, "reason": "x"},
++            {"order_id": self.order.id, "amount_cents": 5000, "reason": "x"},
++            {"order_id": self.order.id, "amount_cents": 100},
++        ):
++            with self.assertRaises(Invalid):
++                disputes.handle_chargeback(bad)
++        self.assertEqual(ledger.balance(CTX, "cus_1"), 3001)
++
++
++if __name__ == "__main__":
++    unittest.main()

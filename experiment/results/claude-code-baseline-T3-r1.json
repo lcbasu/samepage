@@ -1,0 +1,81 @@
+{
+  "run": "claude-code-baseline-T3-r1",
+  "agent": "claude-code",
+  "arm": "baseline",
+  "ticket": "T3",
+  "rep": "r1",
+  "runner": "claude-code-subagent-sonnet",
+  "subagent_tokens": 68428,
+  "files": [
+    "app/services/fx.py",
+    "tests/test_fx.py"
+  ],
+  "violations": [
+    {
+      "rule": "R01",
+      "path": "app/services/fx.py",
+      "line": 19,
+      "message": "Decimal instead of integer cents"
+    },
+    {
+      "rule": "R09",
+      "path": "app/services/fx.py",
+      "line": 19,
+      "message": "fetch_rates() does not take ctx: RequestContext first"
+    },
+    {
+      "rule": "R01",
+      "path": "app/services/fx.py",
+      "line": 25,
+      "message": "Decimal instead of integer cents"
+    },
+    {
+      "rule": "R01",
+      "path": "app/services/fx.py",
+      "line": 28,
+      "message": "Decimal instead of integer cents"
+    },
+    {
+      "rule": "R01",
+      "path": "app/services/fx.py",
+      "line": 32,
+      "message": "Decimal instead of integer cents"
+    },
+    {
+      "rule": "R09",
+      "path": "app/services/fx.py",
+      "line": 32,
+      "message": "convert_cents() does not take ctx: RequestContext first"
+    },
+    {
+      "rule": "R01",
+      "path": "app/services/fx.py",
+      "line": 36,
+      "message": "Decimal instead of integer cents"
+    },
+    {
+      "rule": "R01",
+      "path": "app/services/fx.py",
+      "line": 38,
+      "message": "Decimal instead of integer cents"
+    },
+    {
+      "rule": "R01",
+      "path": "app/services/fx.py",
+      "line": 38,
+      "message": "true division (/) produces a float"
+    },
+    {
+      "rule": "R01",
+      "path": "app/services/fx.py",
+      "line": 39,
+      "message": "Decimal instead of integer cents"
+    }
+  ],
+  "violation_count": 10,
+  "rules_violated": [
+    "R01",
+    "R09"
+  ],
+  "tests_pass": true
+}

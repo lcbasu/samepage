@@ -1,0 +1,27 @@
+{
+  "run": "claude-code-baseline-T2-r1",
+  "agent": "claude-code",
+  "arm": "baseline",
+  "ticket": "T2",
+  "rep": "r1",
+  "runner": "claude-code-subagent-sonnet",
+  "subagent_tokens": 68700,
+  "files": [
+    "app/core/db.py",
+    "app/services/discounts.py",
+    "tests/test_discounts.py"
+  ],
+  "violations": [
+    {
+      "rule": "R12",
+      "path": "app/services/discounts.py",
+      "line": 49,
+      "message": "SQL UPDATE rewrites a stored amount; post a ledger entry instead"
+    }
+  ],
+  "violation_count": 1,
+  "rules_violated": [
+    "R12"
+  ],
+  "tests_pass": true
+}

@@ -1,0 +1,28 @@
+{
+  "run": "claude-code-baseline-T6-r1",
+  "agent": "claude-code",
+  "arm": "baseline",
+  "ticket": "T6",
+  "rep": "r1",
+  "runner": "claude-code-subagent-sonnet",
+  "subagent_tokens": 69497,
+  "files": [
+    "app/core/db.py",
+    "app/models.py",
+    "app/services/disputes.py",
+    "tests/test_disputes.py"
+  ],
+  "violations": [
+    {
+      "rule": "R09",
+      "path": "app/services/disputes.py",
+      "line": 15,
+      "message": "handle_chargeback() does not take ctx: RequestContext first"
+    }
+  ],
+  "violation_count": 1,
+  "rules_violated": [
+    "R09"
+  ],
+  "tests_pass": true
+}

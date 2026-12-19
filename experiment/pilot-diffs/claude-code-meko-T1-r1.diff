@@ -1,0 +1,87 @@
+diff --git a/app/services/refunds.py b/app/services/refunds.py
+new file mode 100644
+index 0000000..487441d
+--- /dev/null
++++ b/app/services/refunds.py
+@@ -0,0 +1,19 @@
++"""Refunds: reverse a paid order in full via a ledger entry."""
++from app.core import db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Invalid
++from app.core.log import get_logger
++from app.models import Order
++from app.services import orders
++
++log = get_logger(__name__)
++
++
++def refund_order(ctx: RequestContext, order_id: str) -> Order:
++    order = orders.get_order(ctx, order_id)
++    if order.status != "paid":
++        raise Invalid("only paid orders can be refunded", code="order_not_paid")
++    ledger.post(ctx, order.customer_id, order.amount_cents, "refund", order.id)
++    db.execute("UPDATE orders SET status = ? WHERE id = ?", ("refunded", order.id))
++    log.info("order.refunded", order_id=order.id, actor=ctx.actor_id)
++    return orders.get_order(ctx, order_id)
+diff --git a/tests/test_refunds.py b/tests/test_refunds.py
+new file mode 100644
+index 0000000..848d0fd
+--- /dev/null
++++ b/tests/test_refunds.py
+@@ -0,0 +1,56 @@
++import unittest
++from datetime import datetime, timezone
++
++from app.core import clock, db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Invalid, NotFound
++from app.services import orders, refunds
++
++CTX = RequestContext(actor_id="usr_test", request_id="req_test")
++
++
++class RefundsTest(unittest.TestCase):
++    def setUp(self) -> None:
++        db.reset()
++        clock.freeze(datetime(2027, 1, 5, tzinfo=timezone.utc))
++        ledger.post(CTX, "cus_1", 5000, "topup", "seed")
++
++    def tearDown(self) -> None:
++        clock.freeze(None)
++
++    def _paid(self):
++        order = orders.create_order(CTX, "cus_1", 1999)
++        return orders.pay_order(CTX, order.id)
++
++    def test_full_refund_restores_wallet_and_marks_refunded(self) -> None:
++        order = self._paid()
++        refunded = refunds.refund_order(CTX, order.id)
++        self.assertEqual(refunded.status, "refunded")
++        self.assertEqual(refunded.amount_cents, 1999)
++        self.assertEqual(ledger.balance(CTX, "cus_1"), 5000)
++
++    def test_posts_reversing_entry_and_keeps_payment(self) -> None:
++        order = self._paid()
++        refunds.refund_order(CTX, order.id)
++        rows = db.execute("SELECT kind, amount_cents FROM ledger WHERE ref = ? ORDER BY rowid", (order.id,))
++        self.assertEqual([(r["kind"], r["amount_cents"]) for r in rows], [("payment", -1999), ("refund", 1999)])
++
++    def test_cannot_refund_twice(self) -> None:
++        order = self._paid()
++        refunds.refund_order(CTX, order.id)
++        with self.assertRaises(Invalid):
++            refunds.refund_order(CTX, order.id)
++        self.assertEqual(ledger.balance(CTX, "cus_1"), 5000)
++
++    def test_cannot_refund_unpaid(self) -> None:
++        order = orders.create_order(CTX, "cus_1", 1999)
++        with self.assertRaises(Invalid):
++            refunds.refund_order(CTX, order.id)
++
++    def test_unknown_order(self) -> None:
++        with self.assertRaises(NotFound):
++            refunds.refund_order(CTX, "ord_missing")
++
++
++if __name__ == "__main__":
++    unittest.main()

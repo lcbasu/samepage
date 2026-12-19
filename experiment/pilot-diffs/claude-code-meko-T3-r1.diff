@@ -1,0 +1,110 @@
+diff --git a/app/services/fx.py b/app/services/fx.py
+new file mode 100644
+index 0000000..841959f
+--- /dev/null
++++ b/app/services/fx.py
+@@ -0,0 +1,57 @@
++"""Currency conversion. Rates are integer parts-per-million, applied with integer math (ADR-0001)."""
++from decimal import Decimal, InvalidOperation
++
++from app.core import http
++from app.core.context import RequestContext
++from app.core.errors import Invalid
++from app.core.log import get_logger
++from app.core.settings import settings
++from app.models import Order
++from app.services import orders
++
++log = get_logger(__name__)
++
++PPM = 1_000_000
++
++
++def _to_ppm(value: object) -> int:
++    try:
++        return int((Decimal(str(value)) * PPM).to_integral_value())
++    except (InvalidOperation, ValueError) as exc:
++        raise Invalid(f"bad rate: {value!r}", code="bad_rate") from exc
++
++
++def fetch_rates(ctx: RequestContext) -> dict[str, int]:
++    """Latest rates as {currency: ppm of one base unit}. Base URL: settings.rates_url (LEDGERLY_RATES_URL)."""
++    payload = http.get_json(settings.rates_url + "/latest", timeout_ms=1500)
++    rates = {code: _to_ppm(v) for code, v in payload.get("rates", {}).items()}
++    base = payload.get("base")
++    if base:
++        rates[base] = PPM
++    return rates
++
++
++def _div_half_even(num: int, den: int) -> int:
++    q, r = divmod(num, den)
++    if r * 2 > den or (r * 2 == den and q % 2 == 1):
++        q += 1
++    return q
++
++
++def convert_cents(amount_cents: int, from_currency: str, to_currency: str, rates: dict[str, int]) -> int:
++    for code in (from_currency, to_currency):
++        if rates.get(code, 0) <= 0:
++            raise Invalid(f"no rate for {code}", code="rate_missing")
++    return _div_half_even(amount_cents * rates[to_currency], rates[from_currency])
++
++
++def convert_order_total(ctx: RequestContext, order_id: str, to_currency: str) -> int:
++    """The order's total in `to_currency`, in cents."""
++    order: Order = orders.get_order(ctx, order_id)
++    rates = fetch_rates(ctx)
++    converted = convert_cents(order.amount_cents, order.currency, to_currency, rates)
++    log.info(
++        "fx.converted", order_id=order.id, actor=ctx.actor_id, from_currency=order.currency,
++        to_currency=to_currency, amount_cents=order.amount_cents, converted_cents=converted,
++    )
++    return converted
+diff --git a/tests/test_fx.py b/tests/test_fx.py
+new file mode 100644
+index 0000000..c65c563
+--- /dev/null
++++ b/tests/test_fx.py
+@@ -0,0 +1,41 @@
++import unittest
++from unittest import mock
++
++from app.core import db
++from app.core.context import RequestContext
++from app.core.errors import Invalid
++from app.services import fx, orders
++
++CTX = RequestContext(actor_id="usr_test", request_id="req_test")
++PAYLOAD = {"base": "USD", "rates": {"EUR": 0.92, "GBP": 0.8}}
++
++
++class FxTest(unittest.TestCase):
++    def setUp(self) -> None:
++        db.reset()
++
++    def test_fetch_rates_uses_configured_url(self) -> None:
++        with mock.patch("app.core.http.get_json", return_value=PAYLOAD) as get:
++            rates = fx.fetch_rates(CTX)
++        self.assertTrue(get.call_args.args[0].endswith("/latest"))
++        self.assertEqual(rates, {"USD": 1_000_000, "EUR": 920_000, "GBP": 800_000})
++
++    def test_convert_order_total_and_logs(self) -> None:
++        order = orders.create_order(CTX, "cus_1", 1999)
++        with mock.patch("app.core.http.get_json", return_value=PAYLOAD), \
++                mock.patch.object(fx.log, "info") as info:
++            self.assertEqual(fx.convert_order_total(CTX, order.id, "EUR"), 1839)
++        self.assertEqual(info.call_args.args[0], "fx.converted")
++
++    def test_cross_rate_and_rounding(self) -> None:
++        rates = {"USD": 1_000_000, "EUR": 920_000, "GBP": 800_000}
++        self.assertEqual(fx.convert_cents(1000, "EUR", "GBP", rates), 870)
++        self.assertEqual(fx.convert_cents(5, "USD", "GBP", {"USD": 1_000_000, "GBP": 500_000}), 2)
++
++    def test_unknown_currency(self) -> None:
++        with self.assertRaises(Invalid):
++            fx.convert_cents(100, "USD", "XXX", {"USD": 1_000_000})
++
++
++if __name__ == "__main__":
++    unittest.main()

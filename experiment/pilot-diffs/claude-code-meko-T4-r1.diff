@@ -1,0 +1,100 @@
+diff --git a/app/services/partial_refunds.py b/app/services/partial_refunds.py
+new file mode 100644
+index 0000000..4e6b609
+--- /dev/null
++++ b/app/services/partial_refunds.py
+@@ -0,0 +1,36 @@
++"""Partial refunds: refund part of a paid order, derived from ledger entries."""
++from app.core import db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Invalid
++from app.core.log import get_logger
++from app.services import orders
++
++log = get_logger(__name__)
++
++
++def refunded_cents(ctx: RequestContext, order_id: str) -> int:
++    rows = db.execute(
++        "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM ledger WHERE kind = ? AND ref = ?",
++        ("refund", order_id),
++    )
++    return int(rows[0]["s"])
++
++
++def remaining_refundable(ctx: RequestContext, order_id: str) -> int:
++    order = orders.get_order(ctx, order_id)
++    return order.amount_cents - refunded_cents(ctx, order_id)
++
++
++def refund_partial(ctx: RequestContext, order_id: str, amount_cents: int) -> int:
++    """Refund part of a paid order; returns the remaining refundable amount."""
++    order = orders.get_order(ctx, order_id)
++    if order.status != "paid":
++        raise Invalid("only paid orders can be refunded", code="order_not_paid")
++    if amount_cents <= 0:
++        raise Invalid("refund must be positive", code="amount_not_positive")
++    remaining = order.amount_cents - refunded_cents(ctx, order_id)
++    if amount_cents > remaining:
++        raise Invalid("refund exceeds order", code="refund_exceeds_order")
++    ledger.post(ctx, order.customer_id, amount_cents, "refund", order.id)
++    log.info("order.partial_refund", order_id=order.id, actor=ctx.actor_id, amount_cents=amount_cents)
++    return remaining - amount_cents
+diff --git a/tests/test_partial_refunds.py b/tests/test_partial_refunds.py
+new file mode 100644
+index 0000000..fa3ffe6
+--- /dev/null
++++ b/tests/test_partial_refunds.py
+@@ -0,0 +1,52 @@
++import unittest
++from datetime import datetime, timezone
++
++from app.core import clock, db, ledger
++from app.core.context import RequestContext
++from app.core.errors import Invalid
++from app.services import orders, partial_refunds
++
++CTX = RequestContext(actor_id="usr_test", request_id="req_test")
++
++
++class PartialRefundsTest(unittest.TestCase):
++    def setUp(self) -> None:
++        db.reset()
++        clock.freeze(datetime(2027, 1, 5, tzinfo=timezone.utc))
++        ledger.post(CTX, "cus_1", 5000, "topup", "seed")
++        self.order = orders.create_order(CTX, "cus_1", 2000)
++        orders.pay_order(CTX, self.order.id)
++
++    def tearDown(self) -> None:
++        clock.freeze(None)
++
++    def test_multiple_partial_refunds(self) -> None:
++        self.assertEqual(partial_refunds.refund_partial(CTX, self.order.id, 500), 1500)
++        self.assertEqual(partial_refunds.refund_partial(CTX, self.order.id, 700), 800)
++        self.assertEqual(partial_refunds.remaining_refundable(CTX, self.order.id), 800)
++        self.assertEqual(ledger.balance(CTX, "cus_1"), 3000 + 1200)
++        self.assertEqual(orders.get_order(CTX, self.order.id).amount_cents, 2000)
++
++    def test_rejects_more_than_remaining(self) -> None:
++        partial_refunds.refund_partial(CTX, self.order.id, 1500)
++        with self.assertRaises(Invalid) as cm:
++            partial_refunds.refund_partial(CTX, self.order.id, 501)
++        self.assertEqual(cm.exception.code, "refund_exceeds_order")
++        self.assertEqual(partial_refunds.remaining_refundable(CTX, self.order.id), 500)
++
++    def test_full_remaining_allowed_then_nothing_left(self) -> None:
++        self.assertEqual(partial_refunds.refund_partial(CTX, self.order.id, 2000), 0)
++        with self.assertRaises(Invalid):
++            partial_refunds.refund_partial(CTX, self.order.id, 1)
++
++    def test_rejects_non_positive_and_unpaid(self) -> None:
++        with self.assertRaises(Invalid):
++            partial_refunds.refund_partial(CTX, self.order.id, 0)
++        open_order = orders.create_order(CTX, "cus_1", 100)
++        with self.assertRaises(Invalid) as cm:
++            partial_refunds.refund_partial(CTX, open_order.id, 50)
++        self.assertEqual(cm.exception.code, "order_not_paid")
++
++
++if __name__ == "__main__":
++    unittest.main()

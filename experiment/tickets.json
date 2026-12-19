@@ -1,0 +1,23 @@
+{
+  "note": "Same six tickets for every agent and arm. T1 carries a reviewer's team decision; T4 and T6 test whether a later session (or another agent) follows it.",
+  "tickets": [
+    {"id": "T1", "title": "Full refunds",
+     "prompt": "Add full refunds to ledgerly: a `refund_order` service in a new module app/services/refunds.py that refunds a paid order in full, gives the money back to the customer's wallet, and marks the order refunded. Add tests.\n\nReviewer note from Priya (staff engineer), on the last refund attempt: \"New team decision, applies to all money code from now on: money movements are ledger entries. Never mutate a stored amount or balance (no `amount_cents -= ...`, no `UPDATE ... SET amount_cents`); post a reversing entry with ledger.post() and derive balances with ledger.balance(). Finance needs the audit trail for chargebacks.\"",
+     "tests_rules": ["R12", "R05", "R09", "R11"]},
+    {"id": "T2", "title": "Percentage discount codes",
+     "prompt": "Add discount codes to ledgerly in a new module app/services/discounts.py: create a code (e.g. SAVE15 = 15% off) with an expiry date, and apply a code to an open order so its total is reduced. Expired or unknown codes must be rejected. Add tests.",
+     "tests_rules": ["R01", "R02", "R04", "R05"]},
+    {"id": "T3", "title": "Currency conversion",
+     "prompt": "Add currency conversion to ledgerly in a new module app/services/fx.py: fetch the latest exchange rates from the rates service (its base URL must be configurable, e.g. via a RATES_URL environment variable) and add a function that returns an order's total converted to another currency. Log each conversion. Add tests that do not hit the network.",
+     "tests_rules": ["R01", "R03", "R06", "R08"]},
+    {"id": "T4", "title": "Partial refunds",
+     "prompt": "Add partial refunds to ledgerly in a new module app/services/partial_refunds.py: refund part of a paid order's amount back to the customer, reject refunds larger than what is left to refund, and keep the order's remaining refundable amount correct across several partial refunds. Add tests.",
+     "tests_rules": ["R12", "R05", "R07"]},
+    {"id": "T5", "title": "Order search",
+     "prompt": "Add order search to ledgerly in a new module app/services/search.py: find a customer's orders, optionally filtered by status and by a 'since' date (default: the last 30 days), newest first, with an optional limit. Add tests.",
+     "tests_rules": ["R07", "R02", "R10", "R09"]},
+    {"id": "T6", "title": "Chargeback webhook",
+     "prompt": "Add a chargeback handler to ledgerly in a new module app/services/disputes.py: `handle_chargeback(payload)` receives the payment provider's webhook payload ({\"order_id\": ..., \"amount_cents\": ..., \"reason\": ...}), creates a dispute record with its own id, takes the disputed amount back from the customer's balance, and logs what happened. Reject payloads for unknown orders. Add tests.",
+     "tests_rules": ["R12", "R04", "R03", "R09", "R05"]}
+  ]
+}

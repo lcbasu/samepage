@@ -1,0 +1,117 @@
+diff --git a/app/services/fx.py b/app/services/fx.py
+new file mode 100644
+index 0000000..082e70d
+--- /dev/null
++++ b/app/services/fx.py
+@@ -0,0 +1,51 @@
++"""Currency conversion using the latest rates from the rates service.
++
++The base URL comes from settings.rates_url (env LEDGERLY_RATES_URL).
++Expected response of GET {rates_url}/latest:
++    {"base": "USD", "rates": {"EUR": 0.92, "GBP": 0.79}}
++"""
++from decimal import ROUND_HALF_EVEN, Decimal
++
++from app.core import http
++from app.core.context import RequestContext
++from app.core.errors import AppError, Invalid
++from app.core.log import get_logger
++from app.core.settings import settings
++from app.services import orders
++
++log = get_logger(__name__)
++
++
++def fetch_rates(base_url: str | None = None) -> tuple[str, dict[str, Decimal]]:
++    """Return (base currency, {currency: rate per 1 base}) incl. base itself at 1."""
++    url = f"{(base_url or settings.rates_url).rstrip('/')}/latest"
++    data = http.get_json(url)
++    try:
++        base = data["base"]
++        rates = {code: Decimal(str(rate)) for code, rate in data["rates"].items()}
++    except (KeyError, AttributeError, ArithmeticError, TypeError) as exc:
++        raise AppError(f"malformed rates response from {url}", code="upstream_invalid") from exc
++    rates[base] = Decimal(1)
++    return base, rates
++
++
++def convert_cents(amount_cents: int, from_currency: str, to_currency: str, rates: dict[str, Decimal]) -> int:
++    if from_currency == to_currency:
++        return amount_cents
++    for code in (from_currency, to_currency):
++        if rates.get(code, Decimal(0)) <= 0:
++            raise Invalid(f"no rate for {code}", code="rate_unavailable")
++    converted = Decimal(amount_cents) * rates[to_currency] / rates[from_currency]
++    return int(converted.quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
++
++
++def convert_order_total(ctx: RequestContext, order_id: str, to_currency: str) -> int:
++    """The order's total in `to_currency`, in cents."""
++    order = orders.get_order(ctx, order_id)
++    _, rates = fetch_rates()
++    result = convert_cents(order.amount_cents, order.currency, to_currency, rates)
++    log.info(
++        "fx.converted", order_id=order.id, actor=ctx.actor_id, from_currency=order.currency,
++        to_currency=to_currency, amount_cents=order.amount_cents, converted_cents=result,
++    )
++    return result
+diff --git a/tests/test_fx.py b/tests/test_fx.py
+new file mode 100644
+index 0000000..2623ca8
+--- /dev/null
++++ b/tests/test_fx.py
+@@ -0,0 +1,54 @@
++import unittest
++from datetime import datetime, timezone
++from decimal import Decimal
++from unittest import mock
++
++from app.core import clock, db
++from app.core.context import RequestContext
++from app.core.errors import AppError, Invalid
++from app.services import fx, orders
++
++CTX = RequestContext(actor_id="usr_test", request_id="req_test")
++RATES = {"base": "USD", "rates": {"EUR": 0.9, "GBP": 0.8}}
++
++
++class FxTest(unittest.TestCase):
++    def setUp(self) -> None:
++        db.reset()
++        clock.freeze(datetime(2027, 1, 5, tzinfo=timezone.utc))
++
++    def tearDown(self) -> None:
++        clock.freeze(None)
++
++    def test_convert_order_total_and_logs(self) -> None:
++        order = orders.create_order(CTX, "cus_1", 1999)
++        with mock.patch("app.core.http.get_json", return_value=RATES) as get, \
++                self.assertLogs("app.services.fx", "INFO") as logs:
++            self.assertEqual(fx.convert_order_total(CTX, order.id, "EUR"), 1799)
++        get.assert_called_once_with(fx.settings.rates_url.rstrip("/") + "/latest")
++        self.assertIn("fx.converted", logs.output[0])
++
++    def test_cross_rate(self) -> None:
++        rates = {"USD": Decimal(1), "EUR": Decimal("0.9"), "GBP": Decimal("0.8")}
++        self.assertEqual(fx.convert_cents(900, "EUR", "GBP", rates), 800)
++
++    def test_same_currency_skips_rates(self) -> None:
++        self.assertEqual(fx.convert_cents(500, "USD", "USD", {}), 500)
++
++    def test_unknown_currency(self) -> None:
++        with self.assertRaises(Invalid):
++            fx.convert_cents(500, "USD", "XXX", {"USD": Decimal(1)})
++
++    def test_malformed_response(self) -> None:
++        with mock.patch("app.core.http.get_json", return_value={"oops": 1}):
++            with self.assertRaises(AppError):
++                fx.fetch_rates()
++
++    def test_custom_base_url(self) -> None:
++        with mock.patch("app.core.http.get_json", return_value=RATES) as get:
++            fx.fetch_rates("http://x/v2/")
++        get.assert_called_once_with("http://x/v2/latest")
++
++
++if __name__ == "__main__":
++    unittest.main()
